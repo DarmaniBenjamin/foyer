@@ -80,14 +80,15 @@ function Portal({ site, ads, guest, done, controllerDown, lower }) {
 
   async function signIn(values) {
     try {
-      // The loading screen shows for at least a moment, so it doesn't
-      // just flash before the splash ad
+      // With a splash ad to show after, the loading screen shows for at
+      // least a moment, so it doesn't just flash before the ad. Without
+      // one, the guest isn't kept waiting any longer than it takes.
       const [outcome] = await Promise.all([
         api(`/portal/${site.slug}/signin`, {
           method: "POST",
           body: { ...values, ...(guest ?? { mac: demoDeviceMac() }) },
         }),
-        new Promise((done) => setTimeout(done, 1200)),
+        new Promise((done) => setTimeout(done, after ? 1200 : 300)),
       ]);
       if (!outcome.error && after) setShowing(after);
       if (outcome.next) setNext(outcome.next);
