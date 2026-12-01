@@ -43,28 +43,56 @@ import { portalAlert } from "./alerts.js";
 
 const PROBE_MS = 8000;
 
-// Asks an address the way a guest's phone would, without following
-// where it sends on: { status, site, down } or { error }
-async function probe(url) {
-  try {
-    const res = await fetch(url, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(PROBE_MS),
-      headers: { "User-Agent": "Foyer portal check" },
-    });
+// Asks an address the way a guest's phone would, following where it's
+// sent on (up to 5 times), except Foyer's own answer to a check, which
+// is the end: { status, site, down, hops: [addresses sent on to], url }
+// or { error, hops, url }
+async function probe(start) {
+  const hops = [];
+  let url = start;
+  for (let i = 0; i < 6; i++) {
+    let res;
+    try {
+      res = await fetch(url, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(PROBE_MS),
+        headers: { "User-Agent": "Foyer portal check" },
+      });
+    } catch (err) {
+      const why =
+        err.name === "TimeoutError" ? "it didn't answer within 8 seconds" : (err.cause?.code ?? err.message);
+      return { error: why, hops, url };
+    }
+    const site = res.headers.get("x-foyer-site");
+    const next = res.headers.get("location");
+    if (!site && res.status >= 300 && res.status < 400 && next && i < 5) {
+      url = new URL(next, url).toString();
+      hops.push(url);
+      continue;
+    }
     const body = res.status === 200 ? (await res.text()).slice(0, 5000) : "";
     return {
       status: res.status,
-      site: res.headers.get("x-foyer-site"),
+      site,
       // The controller server's own "sign-in is temporarily unavailable"
       down: /sign-in is temporarily unavailable/i.test(body),
+      hops,
+      url,
     };
-  } catch (err) {
-    const why =
-      err.name === "TimeoutError" ? "it didn't answer within 8 seconds" : (err.cause?.code ?? err.message);
-    return { error: why };
   }
+  return { error: "it kept sending on to other addresses", hops, url };
 }
+
+// An address without Foyer's check on the end, for showing
+const shown = (url) => url.replace(/[?&]foyer-check=1(&ssid=[^&]*)?/, "").replace(/\?$/, "");
+
+// Where the phone was sent on to, in words (or "")
+function via(hops) {
+  return hops.length ? ` (it sends phones on to ${hops.map(shown).join(", then ")})` : "";
+}
+
+// The controller's own guest portal: UniFi's ports 8880/8843
+const unifiOwn = (url) => /:(8880|8843)\//.test(url);
 
 const quote = (name) => (name ? `"${name}"` : "the Wi-Fi network");
 
@@ -80,8 +108,9 @@ async function siteName(id) {
 // The answer from the portal address: is it Foyer, for this site?
 async function probeStep(site, url, where) {
   const got = await probe(url);
+  const how = via(got.hops);
   if (got.site === String(site.id))
-    return { reached: true, step: step(true, `${where} passes guests on to Foyer, to this site's sign-in page`) };
+    return { reached: true, step: step(true, `${where} passes guests on to Foyer, to this site's sign-in page${how}`) };
   if (got.site && got.site !== "none") {
     const other = await siteName(got.site);
     return {
@@ -96,12 +125,30 @@ async function probeStep(site, url, where) {
       reached: false,
       step: step(false, `${where} shows its "sign-in is temporarily unavailable" page: it can't reach Foyer`),
     };
-  if (got.error) return { reached: false, step: step(false, `Couldn't reach ${where}: ${got.error}`) };
+  if (unifiOwn(got.url))
+    return {
+      reached: false,
+      controller: true,
+      step: step(
+        false,
+        `${where} sends phones to UniFi's own guest page (${shown(got.url)}), not to Foyer. Check the Apache setup on the controller server: /guest/s/ on port 80 must go to Foyer (foyer-proxy.conf), not be redirected.`,
+      ),
+    };
+  if (got.error)
+    return {
+      reached: false,
+      step: step(
+        false,
+        got.hops.length
+          ? `${where} sends phones on to ${got.hops.map(shown).join(", then ")}, which couldn't be reached: ${got.error}`
+          : `Couldn't reach ${where}: ${got.error}`,
+      ),
+    };
   return {
     reached: false,
     step: step(
       false,
-      `${where} answered (HTTP ${got.status}) but didn't pass guests on to Foyer. Check the Apache setup on the controller server (foyer-proxy.conf).`,
+      `${where} answered (HTTP ${got.status}${got.hops.length ? ` at ${shown(got.url)}` : ""}) but didn't pass guests on to Foyer${how}. Check the Apache setup on the controller server: /guest/s/ on port 80 must go to Foyer (foyer-proxy.conf).`,
     ),
   };
 }
@@ -143,7 +190,7 @@ async function checkUnifi(site) {
     const url = `http://${u.portalIp}/guest/s/${encodeURIComponent(s.siteKey)}/?foyer-check=1&ssid=${encodeURIComponent(ssid)}`;
     const answer = await probeStep(site, url, `The controller server (${u.portalIp})`);
     steps.push(answer.step);
-    reached = answer.reached ? "foyer" : "unknown";
+    reached = answer.reached ? "foyer" : answer.controller ? "controller" : "unknown";
   }
   if (facts.otherGuestWlans.length)
     steps.push(step(null, `Also using this UniFi site's guest portal: ${facts.otherGuestWlans.map(quote).join(", ")}`));
