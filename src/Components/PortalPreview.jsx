@@ -258,35 +258,56 @@ function check(site, answers, code, termsOk) {
 }
 
 // After signing in, the Wi-Fi takes a few seconds to let the phone out
-// to the internet. Until the page "Continue" goes to can be reached, the
-// button says "Getting you online…" instead of doing nothing when tapped.
-// Gives up waiting after 45 seconds (then Continue just tries).
+// to the internet. Until it does, going on to the site's address would
+// only land back on the sign-in page, so the page waits ("Taking you
+// to…", or Continue says "Getting you online…").
+// It asks a small, fast address on the internet (Google's "is there
+// internet" check, the one Android phones use) and the site's address
+// if it's https, a new try every 0.7 seconds without waiting for the
+// last one to give up, so it notices within a moment of being let out.
+// (Before that, the Wi-Fi holds those requests back, they don't fail at
+// once.) Gives up waiting after 12 seconds and just goes on.
+const ONLINE_CHECK = "https://www.gstatic.com/generate_204";
 function useOnline(waiting, url) {
   const [online, setOnline] = useState(false);
   useEffect(() => {
     if (!waiting) return;
     let stopped = false;
     const started = Date.now();
-    async function tryOnce() {
-      const abort = new AbortController();
-      const timer = setTimeout(() => abort.abort(), 3000);
-      try {
-        // no-cors: only whether it answers matters, not what it says
-        await fetch(url, { mode: "no-cors", cache: "no-store", signal: abort.signal });
-        if (!stopped) setOnline(true);
-        return;
-      } catch {
-        // Not out yet
-      } finally {
-        clearTimeout(timer);
-      }
+    const aborts = new Set();
+    const timers = new Set();
+    const done = () => {
       if (stopped) return;
-      if (Date.now() - started > 45_000) return setOnline(true);
-      setTimeout(tryOnce, 1000);
+      stopped = true;
+      setOnline(true);
+    };
+    const targets = [ONLINE_CHECK, ...(/^https:/i.test(url ?? "") ? [url] : [])];
+    function tryOnce() {
+      if (stopped) return;
+      if (Date.now() - started > 12_000) return done();
+      for (const target of targets) {
+        const abort = new AbortController();
+        aborts.add(abort);
+        const timer = setTimeout(() => abort.abort(), 2500);
+        // no-cors: only whether it answers matters, not what it says
+        fetch(target, { mode: "no-cors", cache: "no-store", signal: abort.signal })
+          .then(done, () => {})
+          .finally(() => {
+            clearTimeout(timer);
+            aborts.delete(abort);
+          });
+      }
+      const next = setTimeout(() => {
+        timers.delete(next);
+        tryOnce();
+      }, 700);
+      timers.add(next);
     }
     tryOnce();
     return () => {
       stopped = true;
+      for (const t of timers) clearTimeout(t);
+      for (const a of aborts) a.abort();
     };
   }, [waiting, url]);
   return !waiting || online;
