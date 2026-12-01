@@ -135,11 +135,12 @@ export default function DataProvider({ children }) {
   const loadData = useCallback(async () => {
     const from = historyFrom.current ?? Math.min(startOfLastMonth(), resolveRange(savedRange()).from);
     const { guestsPacked, connectionsPacked, stamp, connectionsFrom, ...loaded } = await api(`/data?from=${from}`);
-    const connections = unpack(connectionsPacked);
+    // (Foyer's server from before packing, for a moment while it updates)
+    const connections = connectionsPacked ? unpack(connectionsPacked) : (loaded.connections ?? []);
     loadedAt.current = { stamp, lastId: connections.reduce((m, c) => (c.id > m ? c.id : m), 0) };
-    historyFrom.current = connectionsFrom;
+    historyFrom.current = connectionsFrom ?? null;
     setCurrentAdmin(loaded.user);
-    setData({ ...EMPTY, ...loaded, guests: unpack(guestsPacked), connections });
+    setData({ ...EMPTY, ...loaded, guests: guestsPacked ? unpack(guestsPacked) : (loaded.guests ?? []), connections });
   }, []);
 
   // A date range starting before what's loaded: the older sign-ins are
