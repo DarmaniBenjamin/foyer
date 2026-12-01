@@ -117,9 +117,19 @@ export function pickUnifiSite(rows, ssid) {
   return [...rows].sort((a, b) => score(b) - score(a) || b.id - a.id)[0] ?? null;
 }
 
+// Foyer's own check of what guests get (portalCheck.js) asks the way a
+// guest's phone would, with ?foyer-check=1: it's answered with which
+// Foyer site the guest would get (X-Foyer-Site), and nothing else happens
+function checkAnswer(res, site) {
+  res.set("Cache-Control", "no-store");
+  res.set("X-Foyer-Site", site ? String(site.id) : "none");
+  res.status(204).end();
+}
+
 arriveRouter.get("/guest/s/:siteKey", async (req, res) => {
   const key = String(req.params.siteKey);
   const rows = (await guestSites()).filter((s) => s.controllerKind === "unifi" && s.settings?.siteKey === key);
+  if (req.query["foyer-check"]) return checkAnswer(res, pickUnifiSite(rows, String(req.query.ssid ?? "")));
   const ctx = fromUnifi(key, req.query);
   const site = pickUnifiSite(rows, ctx?.ssid ?? req.query.ssid);
   if (!site) return res.redirect(302, portalPage(res, `unifi-${key}`));
@@ -129,6 +139,7 @@ arriveRouter.get("/guest/s/:siteKey", async (req, res) => {
 // Omada: the site is found by its address name
 arriveRouter.get("/omada/:slug", async (req, res) => {
   const site = await guestSiteBySlug(req.params.slug);
+  if (req.query["foyer-check"]) return checkAnswer(res, site);
   if (!site) return res.redirect(302, portalPage(res, String(req.params.slug)));
   await sendOn(res, site, fromOmada(req.query));
 });

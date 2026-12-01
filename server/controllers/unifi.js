@@ -203,6 +203,39 @@ export async function portalState(controller, siteKey) {
   };
 }
 
+// Everything about where guests on one Wi-Fi network are sent now, for
+// the check of what guests get (portalCheck.js):
+// { portal: { enabled, auth, address, https },
+//   wlan: { found, name, enabled, isGuest },
+//   otherGuestWlans: names of the other Wi-Fi networks with the portal on }
+// auth: "custom" = External portal server; "hotspot", "password", "none"
+// … = UniFi's own sign-in page.
+export async function portalFacts(controller, siteKey, wlanId) {
+  const site = `/api/s/${encodeURIComponent(siteKey)}`;
+  const [got, wlans] = await Promise.all([
+    call(controller, "GET", `${site}/get/setting`),
+    call(controller, "GET", `${site}/rest/wlanconf`),
+  ]);
+  if (got.json?.meta?.rc !== "ok") throw failed(got, "share its guest portal settings");
+  if (wlans.json?.meta?.rc !== "ok") throw failed(wlans, "list the Wi-Fi networks");
+  const g = got.json.data.find((x) => x.key === "guest_access") ?? {};
+  const w = wlans.json.data.find((x) => String(x._id) === String(wlanId));
+  return {
+    portal: {
+      enabled: Boolean(g.portal_enabled),
+      auth: g.auth ?? "none",
+      address: (g.portal_use_hostname ? g.portal_hostname : g.custom_ip) || g.custom_ip || null,
+      https: Boolean(g.redirect_https || g.redirect_to_https),
+    },
+    wlan: w
+      ? { found: true, name: w.name, enabled: w.enabled !== false, isGuest: Boolean(w.is_guest) }
+      : { found: false },
+    otherGuestWlans: wlans.json.data
+      .filter((x) => x.is_guest && x.enabled !== false && String(x._id) !== String(wlanId))
+      .map((x) => x.name),
+  };
+}
+
 // Points the UniFi site's guest portal at Foyer and turns it on for one
 // Wi-Fi network, like Spotipo does:
 //   - Guest portal (Hotspot): on, authentication "External portal

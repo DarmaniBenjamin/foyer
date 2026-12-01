@@ -13,12 +13,14 @@
 // The server only sends a client login their own sites and what their
 // access allows. can(area, level) says whether the signed-in person may
 // see or change an area, so the pages can hide what they can't use.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, RefreshCw, X } from "lucide-react";
 import { DataContext } from "./useData";
 import { ALL_SITES } from "./data";
 import { canAccess } from "./admins";
+import { resolveRange } from "./dates";
 import { TAB_ID, api } from "./api";
+import { mergeById, unpack } from "./packed";
 
 const SAVED_SITE = "foyer-site";
 
@@ -33,6 +35,12 @@ function savedSiteId() {
 }
 
 const SAVED_RANGE = "foyer-range";
+
+// The first day of last month, at midnight (ms)
+function startOfLastMonth() {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime();
+}
 
 // { preset: "this-month" } or { from, to }
 function savedRange() {
@@ -118,11 +126,68 @@ export default function DataProvider({ children }) {
 
   // ---------- Loading ----------
 
+  // When the data was last read, and the newest sign-in then, so guests
+  // signing in only need what's new (GET /api/data/new)
+  const loadedAt = useRef(null); // { stamp, lastId }
+  // Sign-ins are loaded from this time on (the start of last month, or
+  // further back once a date range needed it: needHistory)
+  const historyFrom = useRef(null);
   const loadData = useCallback(async () => {
-    const loaded = await api("/data");
+    const from = historyFrom.current ?? Math.min(startOfLastMonth(), resolveRange(savedRange()).from);
+    const { guestsPacked, connectionsPacked, stamp, connectionsFrom, ...loaded } = await api(`/data?from=${from}`);
+    const connections = unpack(connectionsPacked);
+    loadedAt.current = { stamp, lastId: connections.reduce((m, c) => (c.id > m ? c.id : m), 0) };
+    historyFrom.current = connectionsFrom;
     setCurrentAdmin(loaded.user);
-    setData({ ...EMPTY, ...loaded });
+    setData({ ...EMPTY, ...loaded, guests: unpack(guestsPacked), connections });
   }, []);
+
+  // A date range starting before what's loaded: the older sign-ins are
+  // loaded and added (once; up to 13 months back). loadingHistory is
+  // true meanwhile (the date picker shows it).
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyLine = useRef(Promise.resolve());
+  const needHistory = useCallback((from) => {
+    historyLine.current = historyLine.current.then(async () => {
+      const have = historyFrom.current;
+      if (have == null || from >= have) return;
+      setLoadingHistory(true);
+      try {
+        const older = await api(`/data/history?from=${from}&to=${have}`);
+        // (The server has none older than 13 months: not asked again)
+        historyFrom.current = Math.min(have, from);
+        const rows = unpack(older.connectionsPacked);
+        if (rows.length) setData((d) => ({ ...d, connections: rows.concat(d.connections) }));
+      } catch {
+        // Offline for a moment: the next range change tries again
+      } finally {
+        setLoadingHistory(false);
+      }
+    });
+  }, []);
+
+  // Guests signed in: only the new sign-ins, the guests seen again, and
+  // vouchers and ads (used, seen) are loaded and added in
+  const loadNew = useCallback(async () => {
+    const was = loadedAt.current;
+    if (!was) return loadData();
+    // A little before the newest sign-in: one saved just as it was read
+    const after = Math.max(0, was.lastId - 500);
+    const fresh = await api(`/data/new?after=${after}&since=${was.stamp}`);
+    const connections = unpack(fresh.connectionsPacked);
+    const guests = unpack(fresh.guestsPacked);
+    loadedAt.current = {
+      stamp: fresh.stamp,
+      lastId: connections.reduce((m, c) => (c.id > m ? c.id : m), was.lastId),
+    };
+    setData((d) => ({
+      ...d,
+      vouchers: fresh.vouchers,
+      ads: fresh.ads,
+      guests: mergeById(d.guests, guests),
+      connections: mergeById(d.connections, connections, "at"),
+    }));
+  }, [loadData]);
 
   const start = useCallback(async () => {
     try {
@@ -154,16 +219,22 @@ export default function DataProvider({ children }) {
     let build = null;
     let timer = null;
     let waiting = false; // a change came while the tab was hidden
+    // Only guests signed in since the last load (not an admin's change):
+    // just what's new is loaded, not everything
+    let onlyGuests = true;
 
-    const refresh = () => {
+    const refresh = (guests = false) => {
       clearTimeout(timer);
+      if (!guests) onlyGuests = false;
       if (document.hidden) {
         waiting = true;
         return;
       }
       // Several changes close together load once
       timer = setTimeout(() => {
-        loadData().catch((err) => {
+        const load = onlyGuests ? loadNew : loadData;
+        onlyGuests = true;
+        load().catch((err) => {
           if (err.status === 401) {
             setCurrentAdmin(null);
             setData(EMPTY);
@@ -194,7 +265,8 @@ export default function DataProvider({ children }) {
     });
     live.addEventListener("changed", (e) => {
       heard = Date.now();
-      if (JSON.parse(e.data).from !== TAB_ID) refresh();
+      const news = JSON.parse(e.data);
+      if (news.from !== TAB_ID) refresh(news.guests === true);
     });
 
     // The backup: if the live line has been quiet for 40 seconds (a
@@ -230,7 +302,7 @@ export default function DataProvider({ children }) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onShow);
     };
-  }, [signedIn, loadData]);
+  }, [signedIn, loadData, loadNew]);
 
   // Runs a change on the server. If it fails: the message pops up and
   // the data is loaded again (or, signed out elsewhere, the sign-in page
@@ -584,6 +656,8 @@ export default function DataProvider({ children }) {
     pickSite,
     range,
     setRange,
+    needHistory,
+    loadingHistory,
     addController,
     updateController,
     testController,

@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import {
   CircleAlert,
   CircleCheck,
+  Info,
   Lock,
   PlugZap,
   RefreshCw,
@@ -201,6 +202,134 @@ function portalNow(kind, portal, ours, wlanId) {
   return null;
 }
 
+// What guests get on the site's Wi-Fi now (server/portalCheck.js): Foyer
+// asks the controller how the Wi-Fi is set up and follows where a guest
+// is sent. Checked when this opens (if not in the last 2 minutes) and
+// every 15 minutes by Foyer itself, which also puts right what it can.
+// Check now / Fix it (set the site up again, the same way).
+const STEP_ICON = {
+  true: <CircleCheck size={16} className="mt-0.5 shrink-0 text-emerald-600" />,
+  false: <CircleAlert size={16} className="mt-0.5 shrink-0 text-red-600" />,
+  null: <Info size={16} className="mt-0.5 shrink-0 text-muted" />,
+};
+function GuestCheck({ site, setupAt }) {
+  const [mine, setMine] = useState(null); // a check run from here
+  const [busy, setBusy] = useState(""); // "check", "fix"
+  const [error, setError] = useState("");
+  const saved = site.portalCheck ?? null;
+  // The newest of the one saved on the site and the one run from here
+  const check = mine && (!saved || mine.at >= saved.at) ? mine : saved;
+
+  async function run(fix) {
+    setBusy(fix ? "fix" : "check");
+    setError("");
+    try {
+      const { check: got } = await api(`/sites/${site.id}/portal-check`, { method: "POST", body: { fix } });
+      setMine(got);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  // Checked when this opens, unless it was just checked (or set up since)
+  const [openedAt] = useState(() => Date.now());
+  const [auto] = useState(() => !saved || saved.at < (setupAt ?? 0) || saved.at < openedAt - 2 * 60 * 1000);
+  useEffect(() => {
+    if (!auto) return undefined;
+    let live = true;
+    api(`/sites/${site.id}/portal-check`, { method: "POST", body: { fix: false } })
+      .then((r) => live && setMine(r.check))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [auto, site.id, setupAt]);
+
+  const good = check?.ok;
+  const tone = !check
+    ? "bg-page text-muted"
+    : good
+      ? "bg-emerald-50 text-emerald-800"
+      : "bg-red-50 text-red-800";
+  const fixedLately = check?.fixed && check.fixedAt > openedAt - 24 * 60 * 60 * 1000;
+
+  return (
+    <div className="space-y-2 rounded-lg border border-line p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold">What guests get</p>
+        {check && (
+          <p className="text-xs text-muted">
+            Checked {timeAgo(check.at)}
+            {check.auto ? " by Foyer" : ""}
+          </p>
+        )}
+      </div>
+      <div className={`flex gap-2 rounded-lg px-3 py-2 text-sm font-medium ${tone}`}>
+        {!check ? (
+          <>
+            <WifiLoader size={16} />
+            Checking where guests on the Wi-Fi are sent…
+          </>
+        ) : (
+          <>
+            {good ? (
+              <CircleCheck size={18} className="shrink-0 text-emerald-700" />
+            ) : (
+              <TriangleAlert size={18} className="shrink-0" />
+            )}
+            {check.summary}
+          </>
+        )}
+      </div>
+      {fixedLately && (
+        <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <p className="font-semibold">Foyer put this right {timeAgo(check.fixedAt)}:</p>
+          <ul className="list-disc pl-5">
+            {check.fixed.map((t) => (
+              <li key={t}>{t}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {check?.fixError && (
+        <p className="text-sm text-red-700">Couldn't put it right: {check.fixError}</p>
+      )}
+      {check && (
+        <ul className="space-y-1 text-sm">
+          {check.steps.map((st) => (
+            <li key={st.text} className={`flex gap-2 ${st.ok === false ? "text-ink" : "text-muted"}`}>
+              {STEP_ICON[String(st.ok)]}
+              <span className="min-w-0 break-words">{st.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-2 pt-1">
+        {check?.canFix && (
+          <button type="button" onClick={() => run(true)} disabled={Boolean(busy)} className={primaryButton}>
+            {busy === "fix" ? <WifiLoader size={18} /> : <Wifi size={18} />}
+            {busy === "fix" ? "Fixing…" : "Fix it"}
+          </button>
+        )}
+        <button type="button" onClick={() => run(false)} disabled={Boolean(busy)} className={secondaryButton}>
+          {busy === "check" ? <WifiLoader size={16} /> : <RefreshCw size={16} />}
+          {busy === "check" ? "Checking…" : "Check now"}
+        </button>
+      </div>
+      {check?.canFix && (
+        <p className={hintClass}>
+          Fix it sets the site up on the controller again, the same way: another portal or the
+          controller's own page is taken off this Wi-Fi. Foyer also does this by itself every 15 minutes. Undo still
+          puts back what was there before Foyer.
+        </p>
+      )}
+      <Problem text={error} />
+    </div>
+  );
+}
+
 // Connect → choose the site → pick the Wi-Fi → "Set up on UniFi/Omada",
 // then a summary with Undo. kind: the controller's kind. What's saved on
 // the site: draft.unifi (siteKey) or draft.omada (omadaSite).
@@ -225,41 +354,6 @@ function AutoSetup({ site, draft, set, controller }) {
   const [done, setDone] = useState(null);
 
   const setUp = saved?.setupAt && site.controllerId === controller.id && !changing;
-
-  // A set-up UniFi site: check its https settings are still off (a new
-  // UniFi site, or someone in UniFi, can turn them back on)
-  const [httpsOn, setHttpsOn] = useState(false);
-  const checkKey = !omada && setUp ? draft.siteKey : null;
-  useEffect(() => {
-    setHttpsOn(false);
-    if (!checkKey) return undefined;
-    let live = true;
-    api(`/controllers/${controller.id}/sites/${encodeURIComponent(checkKey)}/portal`)
-      .then((now) => live && setHttpsOn(Boolean(now?.https)))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [checkKey, controller.id, saved?.setupAt]);
-
-  // Set up again with the same UniFi site, Wi-Fi and portal IP
-  async function fixHttps() {
-    setBusy("fix");
-    setError("");
-    const result = await setUpUnifi(site.id, {
-      controllerId: controller.id,
-      siteKey: draft.siteKey,
-      siteName: saved.siteName,
-      wlanId: saved.wlanId,
-      wlanName: saved.wlanName,
-      portalIp: saved.portalIp,
-    });
-    setBusy("");
-    if (result.error) return setError(result.error);
-    set({ controllerId: result.site.controllerId, siteKey: result.site.siteKey, unifi: result.site.unifi, unifiUndo: result.site.unifiUndo });
-    setDone(result.done);
-    setHttpsOn(false);
-  }
 
   async function load(what, path, then) {
     setBusy(what);
@@ -386,22 +480,7 @@ function AutoSetup({ site, draft, set, controller }) {
             </p>
           </div>
         </div>
-        {httpsOn && (
-          <div className="space-y-2 rounded-lg bg-amber-50 px-3 py-3 text-sm text-amber-800">
-            <p className="flex gap-2">
-              <TriangleAlert size={16} className="mt-0.5 shrink-0" />
-              <span>
-                <b>Secure Portal or HTTPS Redirection is on</b> for this UniFi
-                site. Phones open the sign-in page on the controller's IP and show
-                "not secure" (Android: SSL_IDMISMATCH). Turn them off:
-              </span>
-            </p>
-            <button type="button" onClick={fixHttps} disabled={busy === "fix"} className={primaryButton}>
-              {busy === "fix" ? <WifiLoader size={18} /> : <Wifi size={18} />}
-              {busy === "fix" ? "Fixing…" : "Fix it"}
-            </button>
-          </div>
-        )}
+        <GuestCheck site={site} setupAt={saved.setupAt} />
         {done && (
           <ul className="space-y-1 text-sm text-muted">
             {done.map((d) => (
@@ -412,9 +491,6 @@ function AutoSetup({ site, draft, set, controller }) {
             ))}
           </ul>
         )}
-        <p className="text-sm text-muted">
-          Join that Wi-Fi on a phone: this site's sign-in page should open.
-        </p>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"

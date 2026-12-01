@@ -9,8 +9,9 @@ import { db } from "../db/index.js";
 import { controllers, sites, users } from "../db/schema.js";
 import { requireAccess } from "../auth.js";
 import { SIGN_IN_MODES, SITE_COLORS, makeSite, makeSlug } from "../../src/data.js";
-import { Problem, SERVER_ONLY, siteIn, siteOut, text } from "../shapes.js";
+import { Problem, SERVER_KEPT, siteIn, siteOut, text } from "../shapes.js";
 import { seal } from "../secrets.js";
+import { checkSite } from "../portalCheck.js";
 import { readPortal, tryPortal } from "../importPortal.js";
 import { readBrand } from "../brandLook.js";
 import {
@@ -98,9 +99,10 @@ sitesRouter.patch("/:id", async (req, res) => {
   if (clash) throw new Problem("Another site already uses that address name.");
   const [old] = await db.select({ settings: sites.settings }).from(sites).where(eq(sites.id, id));
   if (!old) throw new Problem("That site was already deleted.", 404);
-  // The backups and the Omada operator aren't on the page, so keep them
+  // The backups, the Omada operator and the last check of what guests
+  // get aren't changed on the page, so keep them
   const settings = siteIn(body);
-  for (const key of SERVER_ONLY) if (old.settings?.[key]) settings[key] = old.settings[key];
+  for (const key of SERVER_KEPT) if (old.settings?.[key]) settings[key] = old.settings[key];
   const [row] = await db
     .update(sites)
     .set({
@@ -278,6 +280,18 @@ sitesRouter.post("/:id/unifi-undo", requireAccess("controllers"), async (req, re
     .where(eq(sites.id, id))
     .returning();
   res.json(siteOut(saved));
+});
+
+// Site settings → Controller → What guests get: asks the controller how
+// the site's Wi-Fi is set up now, and follows where a guest is sent
+// (portalCheck.js). { fix: true } also puts right what it can by setting
+// the site up again. Returns { check, site }.
+sitesRouter.post("/:id/portal-check", requireAccess("controllers"), async (req, res) => {
+  const id = Number(req.params.id);
+  const check = await checkSite(id, { fix: req.body?.fix === true });
+  if (!check) throw new Problem("This site isn't set up on its controller from Foyer yet.");
+  const [row] = await db.select().from(sites).where(eq(sites.id, id));
+  res.json({ check, site: siteOut(row) });
 });
 
 // A controller that can't be reached or refuses: words for the page

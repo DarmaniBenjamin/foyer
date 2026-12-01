@@ -205,3 +205,17 @@ export async function undoUnifi(id, siteKey, before) {
   if (controller.kind !== "unifi") throw new ControllerError("Only for UniFi.");
   return unifi.restorePortal(controller, siteKey, before);
 }
+
+// Where guests on a site's Wi-Fi are sent now (unifi.js portalFacts,
+// omada.js portalFactsApi), for the check of what guests get
+export async function unifiPortalFacts(id, siteKey, wlanId) {
+  const controller = await controllerRow(id);
+  if (controller.kind !== "unifi") throw new ControllerError("Only for UniFi.");
+  return unifi.portalFacts(controller, siteKey, wlanId);
+}
+
+export async function omadaPortalFacts(id, siteId, options) {
+  const controller = await controllerRow(id);
+  if (controller.kind !== "omada") throw new ControllerError("Only for Omada.");
+  return omada.portalFactsApi(controller, siteId, options);
+}

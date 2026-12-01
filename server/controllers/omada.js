@@ -343,6 +343,39 @@ export async function portalStateApi(controller, siteId) {
   return { portals: portals.map((p) => ({ id: p.id, name: p.name, ssids: p.ssidList ?? [] })) };
 }
 
+// Everything about where guests on one Omada Wi-Fi network are sent
+// now, for the check of what guests get (portalCheck.js):
+// { ssid: { found, name },
+//   portals: [{ name, enabled, ours, url }] the portals the Wi-Fi is in
+//     (ours: one of Foyer's, "Foyer <site name>"),
+//   preAuth: Pre-Authentication Access is on and lets guests reach host }
+export async function portalFactsApi(controller, siteId, { ssidId, host }) {
+  const [ssids, portals, access] = await Promise.all([
+    api(controller, "GET", `/openapi/v2/{omadacId}/sites/${siteId}/wireless-network/ssids?page=1&pageSize=1000`),
+    portalsOf(controller, siteId),
+    api(controller, "GET", `/sites/${siteId}/setting/access-control`),
+  ]);
+  const ssid = (ssids?.data ?? []).find((w) => String(w.id ?? w.ssidId) === String(ssidId));
+  const inPortals = [];
+  for (const p of portals) {
+    if (!(p.ssidList ?? []).includes(ssidId)) continue;
+    const d = await api(controller, "GET", `/sites/${siteId}/portal/${p.id}`);
+    const e = d?.externalPortal;
+    inPortals.push({
+      name: p.name,
+      ours: String(p.name).startsWith("Foyer"),
+      enabled: d?.enable !== false,
+      url: e?.serverUrl ? `${e.serverUrlScheme ?? "http"}://${e.serverUrl}` : null,
+    });
+  }
+  const policies = access?.preAuthAccessPolicies ?? [];
+  return {
+    ssid: ssid ? { found: true, name: ssid.name } : { found: false },
+    portals: inPortals,
+    preAuth: Boolean(access?.preAuthAccessEnable && policies.some((p) => p.type === 2 && p.url === host)),
+  };
+}
+
 // A portal's settings as Omada gives them, ready to send back
 const portalBody = (detail) => {
   const { id: _id, siteId: _site, ...rest } = detail ?? {};

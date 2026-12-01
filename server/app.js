@@ -22,6 +22,7 @@ import { arriveRouter } from "./routes/arrive.js";
 import { maintenanceRouter } from "./routes/maintenance.js";
 import { announceChanges, liveRouter, startLive } from "./live.js";
 import { startWatching } from "./controllers/watch.js";
+import { startPortalChecks } from "./portalCheck.js";
 
 const DIST = path.join(ROOT, "dist");
 
@@ -191,6 +192,8 @@ export function makeApp() {
   // copy 1 only when several copies run (index.js)
   if ((Number(process.env.FOYER_COPY) || 1) === 1) {
     startWatching();
+    // What guests get on each site's Wi-Fi, every 15 minutes (portalCheck.js)
+    startPortalChecks();
     // Never idle long enough for the host to stop it (keepAwake.js)
     keepAwake();
   }

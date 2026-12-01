@@ -2,6 +2,8 @@
 // - Quick picks: This month, Last month, Last 7 / 30 / 90 days, This year
 // - Whole month: pick a year, then a month (the 1st to its last day)
 // - Custom: click the first day on the calendar, then the last day
+// A range further back than the sign-ins loaded has the older ones
+// loaded (DataProvider needHistory): a spinner shows meanwhile.
 import { useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
@@ -22,6 +24,8 @@ import {
   startOfDay,
   wholeMonth,
 } from "../dates";
+import useData from "../useData";
+import WifiLoader from "./WifiLoader";
 
 function MonthPicker({ range, onPick, now }) {
   const today = new Date(now);
@@ -192,6 +196,10 @@ export default function DateRangePicker({ value, onChange }) {
   const [now] = useState(() => Date.now());
   const boxRef = useRef(null);
   const range = resolveRange(value, now);
+  const { needHistory, loadingHistory } = useData();
+  useEffect(() => {
+    needHistory?.(range.from);
+  }, [range.from, needHistory]);
 
   useEffect(() => {
     if (!open) return;
@@ -222,7 +230,13 @@ export default function DateRangePicker({ value, onChange }) {
       >
         <CalendarDays size={18} className="text-brand" />
         {formatRange(range)}
-        <ChevronDown size={16} className="text-muted" />
+        {loadingHistory ? (
+          <span title="Loading older sign-ins" className="inline-flex">
+            <WifiLoader size={16} />
+          </span>
+        ) : (
+          <ChevronDown size={16} className="text-muted" />
+        )}
       </button>
 
       {open && (

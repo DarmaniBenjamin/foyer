@@ -73,3 +73,33 @@ export async function controllerAlert(controller, result) {
     console.error(`Couldn't email the alert: ${err.message}`);
   }
 }
+
+// What guests get on a site's Wi-Fi changed (portalCheck.js): Foyer put
+// it right by itself (check.fixed), or guests don't get the sign-in page
+// and Foyer can't put it right
+export async function portalAlert(site, check) {
+  const mail = sender();
+  const fixedIt = Boolean(check.fixed) && check.ok;
+  const subject = fixedIt
+    ? `🔧 ${site.name}: Foyer put the guest Wi-Fi back on its sign-in page`
+    : `⚠️ ${site.name}: ${check.summary}`;
+  const lines = (list) => list.map((t) => `- ${t}`).join("\n");
+  const text = [
+    fixedIt
+      ? `Foyer found this at ${when(check.at)} and set the site up on the controller again:`
+      : `Foyer checked ${site.name}'s Wi-Fi at ${when(check.at)}: ${check.summary.toLowerCase()}.`,
+    lines(fixedIt ? check.fixed : check.steps.filter((s) => s.ok === false).map((s) => s.text)),
+    fixedIt
+      ? "Guests get the site's Foyer sign-in page again. If someone changed it on purpose, use Undo on the site's Controller section instead."
+      : check.fixError
+        ? `Foyer tried to put it right but the controller said: ${check.fixError}`
+        : "Open the site in Foyer (Controller) to see the check and fix it.",
+  ].join("\n\n");
+  console.log(`${subject}`);
+  if (!mail) return;
+  try {
+    await mail.sendMail({ from: env.SMTP_FROM || env.SMTP_USER, to: env.ALERT_EMAIL, subject, text });
+  } catch (err) {
+    console.error(`Couldn't email the alert: ${err.message}`);
+  }
+}

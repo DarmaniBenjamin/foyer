@@ -55,6 +55,9 @@ const SITE_COLUMNS = ["id", "name", "slug", "controllerId", "active", "createdAt
 // pages only learn whether there's something to undo (unifiUndo,
 // omadaUndo).
 export const SERVER_ONLY = ["unifiBackup", "omadaBackup", "omadaOperator"];
+// Made by the server (sent to the page, never saved from it): the last
+// check of what guests get (portalCheck.js)
+export const SERVER_KEPT = [...SERVER_ONLY, "portalCheck"];
 
 export const siteOut = (s) => {
   const settings = { ...(s.settings ?? {}) };
@@ -77,7 +80,7 @@ export function siteIn(body) {
   for (const [key, value] of Object.entries(body ?? {}))
     if (!SITE_COLUMNS.includes(key)) settings[key] = value;
   // Worked out by the server, never saved from a page
-  for (const key of [...SERVER_ONLY, "unifiUndo", "omadaUndo"]) delete settings[key];
+  for (const key of [...SERVER_KEPT, "unifiUndo", "omadaUndo"]) delete settings[key];
   for (const key of ["look"])
     if (settings[key]) {
       settings[key] = { ...settings[key] };
