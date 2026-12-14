@@ -23,7 +23,7 @@ import { maintenanceRouter } from "./routes/maintenance.js";
 import { announceChanges, liveRouter, startLive } from "./live.js";
 import { startWatching } from "./controllers/watch.js";
 import { startPortalChecks } from "./portalCheck.js";
-import { noteHost, startPublicUrl } from "./publicUrl.js";
+import { noteHost, onlyGuestAddress, startPublicUrl } from "./publicUrl.js";
 import { settingsRouter } from "./routes/settings.js";
 
 const DIST = path.join(ROOT, "dist");
@@ -69,6 +69,8 @@ export function makeApp() {
   app.set("trust proxy", 1);
   // Foyer's public address, for keeping it awake (keepAwake.js)
   app.use(noteAddress);
+  // Only the guest address, when that's turned on (publicUrl.js)
+  app.use(onlyGuestAddress);
 
   // Nothing from Foyer may be kept by a cache in between. SiteGround's
   // "Dynamic Cache" keeps every page and API answer unless told not to,

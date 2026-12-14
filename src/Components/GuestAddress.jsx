@@ -132,6 +132,23 @@ export default function GuestAddress() {
     };
   }, []);
 
+  // Only allow the guest address: other addresses send everyone there
+  async function setOnly(on) {
+    setBusy("only");
+    setError("");
+    try {
+      const got = await api("/settings/guest-address/only", {
+        method: "PUT",
+        body: { on },
+      });
+      setState((was) => ({ ...was, ...got }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function applyAll() {
     setBusy("apply");
     setError("");
@@ -172,6 +189,15 @@ export default function GuestAddress() {
   }
 
   const address = state?.url;
+  // Managing Foyer on the guest address now (needed to turn Only allow on)
+  const onIt =
+    Boolean(address) &&
+    typeof window !== "undefined" &&
+    window.location.host === hostOf(address);
+  const otherHost =
+    state?.addresses
+      ?.map((a) => a.host)
+      .find((h) => address && h !== hostOf(address)) ?? "kyvr3.sg-host.com";
   const unifiSites = (sites ?? []).filter((s) => s.kind === "unifi" && s.setUp);
   const host = address ? new URL(address).hostname : "";
   const apacheCommand = `sudo sed -i --follow-symlinks 's#https://[A-Za-z0-9.-]*/guest/s/#https://${host}/guest/s/#g' /etc/apache2/sites-enabled/*.conf && sudo apache2ctl configtest && sudo systemctl reload apache2`;
@@ -290,6 +316,35 @@ export default function GuestAddress() {
             </button>
           )}
         </details>
+      )}
+
+      {address && state?.where === "foyer" && (
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-line px-3 py-2.5">
+          <span className="min-w-0">
+            <span className="block text-sm font-medium">
+              Only allow {hostOf(address)}
+            </span>
+            <span className="block text-xs text-muted">
+              {state.only
+                ? `Foyer's other addresses (like ${otherHost}) send everyone to ${hostOf(address)}.`
+                : `Turn on to stop Foyer being used on its other addresses (like ${otherHost}): they send everyone to ${hostOf(address)} instead.`}
+              {!onIt &&
+                !state.only &&
+                ` Open Foyer on ${hostOf(address)} to turn this on.`}
+            </span>
+          </span>
+          <span className="relative inline-flex shrink-0">
+            <input
+              type="checkbox"
+              checked={Boolean(state.only)}
+              disabled={Boolean(busy) || (!onIt && !state.only)}
+              onChange={(e) => setOnly(e.target.checked)}
+              className="peer sr-only"
+            />
+            <span className="h-6 w-11 rounded-full bg-line transition peer-checked:bg-brand peer-disabled:opacity-50 peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20" />
+            <span className="pointer-events-none absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition peer-checked:translate-x-5" />
+          </span>
+        </label>
       )}
 
       {address && (

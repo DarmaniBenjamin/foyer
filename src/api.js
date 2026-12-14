@@ -45,6 +45,12 @@ export async function api(path, { method = "GET", body } = {}) {
   }
   if (res.ok && data === null && method === "GET")
     throw new ApiError("Foyer is starting up. Try again in a moment.", 503);
+  // Foyer is only used on its guest address now (Controllers → Guest
+  // address → Only allow): go to the same page there
+  if (res.status === 421 && data?.movedTo && typeof window !== "undefined") {
+    window.location.replace(`${data.movedTo}${window.location.pathname}${window.location.search}`);
+    throw new ApiError(data.error ?? "Foyer has moved.", 421);
+  }
   if (!res.ok)
     throw new ApiError(
       data?.error ??

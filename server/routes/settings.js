@@ -15,7 +15,16 @@ import { requireAccess } from "../auth.js";
 import { Problem } from "../shapes.js";
 import { checkSite } from "../portalCheck.js";
 import { announceChange } from "../live.js";
-import { cleanOrigin, foyerId, publicOrigin, savePublicUrl, seenHosts, setOrigin, setWhere } from "../publicUrl.js";
+import {
+  cleanOrigin,
+  foyerId,
+  onlyAddress,
+  publicOrigin,
+  savePublicUrl,
+  seenHosts,
+  setOrigin,
+  setWhere,
+} from "../publicUrl.js";
 
 export const settingsRouter = Router();
 settingsRouter.use(requireAccess("controllers"));
@@ -30,6 +39,8 @@ function state(req) {
     current: `${req.protocol}://${req.get("host")}`,
     // What guests are sent to now
     guests: publicOrigin(req),
+    // Only the guest address may be used (others send you there)
+    only: onlyAddress(),
   };
 }
 
@@ -91,6 +102,22 @@ async function askAddress(origin) {
     `${host} answers (HTTP ${res.status}${to ? `, sending on to ${to}` : ""}), but not as Foyer. On SiteGround, point it at this Foyer: add it to this site (Domain → Parked Domains or Subdomains) so it runs the same Node.js app.`,
   );
 }
+
+// Only allow the guest address: { on }. Turned on only from the guest
+// address itself, so you can't shut yourself out.
+settingsRouter.put("/guest-address/only", async (req, res) => {
+  const on = req.body?.on === true;
+  const url = setOrigin();
+  if (on) {
+    if (setWhere() !== "foyer") throw new Problem("Choose the guest address here first.");
+    const want = new URL(url).hostname;
+    if (req.hostname !== want)
+      throw new Problem(`Open Foyer on ${want} first, then turn this on there: that way you know it works.`);
+  }
+  if (url && setWhere() === "foyer") await savePublicUrl(url, on);
+  await announceChange();
+  res.json(state(req));
+});
 
 settingsRouter.put("/guest-address", async (req, res) => {
   const raw = req.body?.url;
