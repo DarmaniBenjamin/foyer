@@ -23,7 +23,7 @@ import { maintenanceRouter } from "./routes/maintenance.js";
 import { announceChanges, liveRouter, startLive } from "./live.js";
 import { startWatching } from "./controllers/watch.js";
 import { startPortalChecks } from "./portalCheck.js";
-import { startPublicUrl } from "./publicUrl.js";
+import { noteHost, startPublicUrl } from "./publicUrl.js";
 import { settingsRouter } from "./routes/settings.js";
 
 const DIST = path.join(ROOT, "dist");
@@ -192,6 +192,9 @@ export function makeApp() {
   startLive();
   // Foyer's address for guests (publicUrl.js), kept up to date
   startPublicUrl();
+  // Every address Foyer is reached on is noted, to offer on the
+  // Controllers page (Guest address)
+  app.use(noteHost);
   // Every controller checked every 5 minutes (controllers/watch.js), by
   // copy 1 only when several copies run (index.js)
   if ((Number(process.env.FOYER_COPY) || 1) === 1) {

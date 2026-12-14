@@ -1,8 +1,10 @@
 // Controllers → Guest address: the address guests' sign-in pages are on
-// (server/publicUrl.js). Turn on "Use my own address", type your domain
-// or subdomain (added to this site on SiteGround), and Save: Foyer checks
-// it reaches this Foyer, then sets every site up again so it uses it and
-// checks each one (the list below). Check every site runs that again.
+// (server/publicUrl.js). Foyer lists the addresses it has been reached on
+// (your domains and subdomains added to this site on SiteGround, and
+// SiteGround's own), each checked over https: "Use this" on a ready one,
+// or type another under "Another address". Foyer then sets every site up
+// again so it uses it and checks each one (the list below). Check every
+// site runs that again.
 import { useEffect, useState } from "react";
 import {
   CircleAlert,
@@ -29,23 +31,6 @@ const hostOf = (url) => {
     return url;
   }
 };
-
-function Switch({ checked, onChange, disabled }) {
-  return (
-    <span className="relative inline-flex shrink-0">
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="peer sr-only"
-        aria-label="Use my own address"
-      />
-      <span className="h-6 w-11 rounded-full bg-line transition peer-checked:bg-brand peer-focus-visible:ring-4 peer-focus-visible:ring-brand/20" />
-      <span className="pointer-events-none absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition peer-checked:translate-x-5" />
-    </span>
-  );
-}
 
 // One site in the list: does it use the guest address?
 function SiteLine({ s, address }) {
@@ -75,20 +60,18 @@ function SiteLine({ s, address }) {
   const note = s.check?.steps?.find(
     (st) => st.ok === null && /Apache/.test(st.text),
   );
+  const kind =
+    s.kind === "omada"
+      ? "Omada"
+      : s.kind === "unifi"
+        ? "UniFi"
+        : "No controller";
   return (
     <li className="flex gap-2 py-2 text-sm">
       {icon}
       <div className="min-w-0">
         <p className="font-medium">
-          {s.name}{" "}
-          <span className="font-normal text-muted">
-            ·{" "}
-            {s.kind === "omada"
-              ? "Omada"
-              : s.kind === "unifi"
-                ? "UniFi"
-                : "No controller"}
-          </span>
+          {s.name} <span className="font-normal text-muted">· {kind}</span>
         </p>
         <p className="break-words text-muted">{words}</p>
         {note && <p className="break-words text-xs text-muted">{note.text}</p>}
@@ -97,23 +80,52 @@ function SiteLine({ s, address }) {
   );
 }
 
+// One address Foyer is reached on: ready or not, and Use this
+function AddressLine({ a, inUse, busy, picking, onUse }) {
+  return (
+    <li className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+      {a.problem ? (
+        <CircleAlert size={16} className="shrink-0 text-amber-600" />
+      ) : (
+        <CircleCheck size={16} className="shrink-0 text-emerald-600" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="font-medium break-all">{a.host}</p>
+        <p className="text-xs break-words text-muted">
+          {a.problem ?? "Ready: https works and it reaches this Foyer"}
+        </p>
+      </div>
+      {inUse ? (
+        <span className="rounded-full bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand">
+          In use
+        </span>
+      ) : (
+        <button
+          type="button"
+          onClick={onUse}
+          disabled={busy || Boolean(a.problem)}
+          className={secondaryButton}
+        >
+          {picking ? <WifiLoader size={16} /> : <Globe size={16} />}
+          {picking ? "Switching…" : "Use this"}
+        </button>
+      )}
+    </li>
+  );
+}
+
 export default function GuestAddress() {
-  const [state, setState] = useState(null); // { url, where, current, guests }
-  const [on, setOn] = useState(false);
+  const [state, setState] = useState(null); // { url, where, current, guests, addresses }
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(""); // "save", "apply"
+  const [picking, setPicking] = useState(null); // the address being switched to
   const [error, setError] = useState("");
   const [sites, setSites] = useState(null); // the last check of every site
 
   useEffect(() => {
     let live = true;
     api("/settings/guest-address")
-      .then((got) => {
-        if (!live) return;
-        setState(got);
-        setOn(Boolean(got.url));
-        setTyped(got.url ? hostOf(got.url) : "");
-      })
+      .then((got) => live && setState(got))
       .catch((err) => live && setError(err.message));
     return () => {
       live = false;
@@ -135,63 +147,49 @@ export default function GuestAddress() {
     }
   }
 
+  // url null: stop using one (guests go to the address used to manage Foyer)
   async function save(url) {
     setBusy("save");
+    setPicking(url ?? "");
     setError("");
     try {
       const got = await api("/settings/guest-address", {
         method: "PUT",
         body: { url },
       });
-      setState(got);
-      setOn(Boolean(got.url));
-      setTyped(got.url ? hostOf(got.url) : "");
+      setState((was) => ({ ...was, ...got }));
+      setTyped("");
       setBusy("");
+      setPicking(null);
       // Every site moves to it (and is checked) straight away
       if (got.url) await applyAll();
       else setSites(null);
     } catch (err) {
       setError(err.message);
       setBusy("");
+      setPicking(null);
     }
   }
 
-  function flip(next) {
-    setOn(next);
-    setError("");
-    // Off: back to Foyer's own address
-    if (!next && state?.where === "foyer") save(null);
-  }
-
   const address = state?.url;
-  const changed =
-    on &&
-    typed.trim() &&
-    typed.trim().toLowerCase() !== hostOf(address ?? "").toLowerCase();
   const unifiSites = (sites ?? []).filter((s) => s.kind === "unifi" && s.setUp);
   const host = address ? new URL(address).hostname : "";
   const apacheCommand = `sudo sed -i --follow-symlinks 's#https://[A-Za-z0-9.-]*/guest/s/#https://${host}/guest/s/#g' /etc/apache2/sites-enabled/*.conf && sudo apache2ctl configtest && sudo systemctl reload apache2`;
 
   return (
     <div className="space-y-4 rounded-xl border border-line bg-white p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
-            <Globe size={20} />
-          </span>
-          <div>
-            <h2 className="font-semibold">Guest address</h2>
-            <p className="text-sm text-muted">
-              The address guests' sign-in pages are on. Use your own domain or
-              subdomain: add it to this site on SiteGround first, with SSL on.
-            </p>
-          </div>
+      <div className="flex gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand">
+          <Globe size={20} />
+        </span>
+        <div>
+          <h2 className="font-semibold">Guest address</h2>
+          <p className="text-sm text-muted">
+            The address guests' sign-in pages are on. Add your domain or
+            subdomain to this site on SiteGround (with SSL on) and open Foyer on
+            it once: it shows up here, and you can switch to it.
+          </p>
         </div>
-        <Switch
-          checked={on}
-          onChange={flip}
-          disabled={Boolean(busy) || !state}
-        />
       </div>
 
       {state && (
@@ -204,55 +202,94 @@ export default function GuestAddress() {
           {state.where === "env" && (
             <span className="text-muted">
               {" "}
-              (PUBLIC_URL on the host: saving one here takes its place)
+              (PUBLIC_URL on the host: choosing one here takes its place)
             </span>
           )}
         </p>
       )}
 
-      {on && (
-        <form
-          className="space-y-1"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (typed.trim()) save(typed.trim());
-          }}
-        >
-          <label className={labelClass} htmlFor="guest-address">
-            Your domain or subdomain
-          </label>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              id="guest-address"
-              className={inputClass}
-              value={typed}
-              onChange={(e) => setTyped(e.target.value.replace(/\s/g, ""))}
-              placeholder="wifi.yourdomain.com"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              inputMode="url"
-            />
+      {!state && !error && (
+        <p className="flex items-center gap-2 text-sm text-muted">
+          <WifiLoader size={16} /> Checking the addresses Foyer is reached on…
+        </p>
+      )}
+
+      {state?.addresses?.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-sm font-semibold">Addresses Foyer is reached on</p>
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {state.addresses.map((a) => (
+              <AddressLine
+                key={a.host}
+                a={a}
+                inUse={address === a.origin}
+                busy={Boolean(busy)}
+                picking={picking === a.origin}
+                onUse={() => save(a.origin)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {state && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium text-muted hover:text-ink">
+            Another address
+          </summary>
+          <form
+            className="mt-2 space-y-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (typed.trim()) save(typed.trim());
+            }}
+          >
+            <label className={labelClass} htmlFor="guest-address">
+              Your domain or subdomain
+            </label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                id="guest-address"
+                className={inputClass}
+                value={typed}
+                onChange={(e) => setTyped(e.target.value.replace(/\s/g, ""))}
+                placeholder="wifi.yourdomain.com"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                inputMode="url"
+              />
+              <button
+                type="submit"
+                disabled={Boolean(busy) || !typed.trim()}
+                className={`${primaryButton} shrink-0`}
+              >
+                {busy === "save" && picking === typed.trim() ? (
+                  <WifiLoader size={18} />
+                ) : (
+                  <CircleCheck size={18} />
+                )}
+                {busy === "save" && picking === typed.trim()
+                  ? "Checking…"
+                  : "Use this"}
+              </button>
+            </div>
+            <p className={hintClass}>
+              Foyer checks it reaches this Foyer before using it.
+            </p>
+          </form>
+          {address && state.where === "foyer" && (
             <button
-              type="submit"
-              disabled={
-                Boolean(busy) || !typed.trim() || (!changed && Boolean(address))
-              }
-              className={`${primaryButton} shrink-0`}
+              type="button"
+              onClick={() => save(null)}
+              disabled={Boolean(busy)}
+              className="mt-3 text-left text-xs text-muted underline hover:text-ink"
             >
-              {busy === "save" ? (
-                <WifiLoader size={18} />
-              ) : (
-                <CircleCheck size={18} />
-              )}
-              {busy === "save" ? "Checking…" : "Save"}
+              Stop using {hostOf(address)}: send guests to the address I'm
+              managing Foyer on
             </button>
-          </div>
-          <p className={hintClass}>
-            Foyer checks the address reaches this Foyer before using it, then
-            moves every site to it.
-          </p>
-        </form>
+          )}
+        </details>
       )}
 
       {address && (

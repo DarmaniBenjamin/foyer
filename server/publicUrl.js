@@ -5,6 +5,10 @@
 // before they sign in. Not set: PUBLIC_URL if that's set, otherwise the
 // address the admin is using.
 //
+// Foyer also notes every address it's reached on (your domains and
+// subdomains pointed at it, and SiteGround's own), so the Controllers page
+// can offer them: app_settings "seenHosts".
+//
 // Kept in the database (app_settings "publicUrl"), and in memory here:
 // read when Foyer starts and every 30 seconds (other copies of Foyer
 // pick up a change within that), and at once in the copy that saved it.
@@ -77,12 +81,72 @@ export async function savePublicUrl(url) {
   saved = url ?? null;
 }
 
+// ---------- The addresses Foyer is reached on ----------
+
+const SEEN = "seenHosts";
+const seen = new Map(); // host → when last seen (ms)
+let seenSaved = 0; // when the list was last written
+let seenDirty = false;
+
+// A name worth offering: has a dot, isn't an IP address or local
+const offerable = (host) =>
+  /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) && !/^\d+(\.\d+){3}$/.test(host) && !/\.(local|lan|internal)$/i.test(host);
+
+async function loadSeen() {
+  try {
+    const [row] = await db.select().from(appSettings).where(eq(appSettings.key, SEEN));
+    for (const [host, at] of Object.entries(row?.value ?? {})) if (!seen.has(host)) seen.set(host, Number(at) || 0);
+  } catch {
+    // The table isn't there yet
+  }
+}
+
+async function saveSeen() {
+  if (!seenDirty) return;
+  seenDirty = false;
+  seenSaved = Date.now();
+  // Only the 20 seen most lately
+  const value = Object.fromEntries([...seen].sort((a, b) => b[1] - a[1]).slice(0, 20));
+  try {
+    await db
+      .insert(appSettings)
+      .values({ key: SEEN, value })
+      .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: new Date() } });
+  } catch {
+    seenDirty = true;
+  }
+}
+
+// Express: notes the address each request came to (cheap: in memory,
+// written at most every 10 minutes, or at once for a new address)
+export function noteHost(req, res, next) {
+  const host = String(req.hostname ?? "").toLowerCase();
+  if (offerable(host)) {
+    const known = seen.has(host);
+    const last = seen.get(host) ?? 0;
+    if (!known || Date.now() - last > 60 * 60 * 1000) {
+      seen.set(host, Date.now());
+      seenDirty = true;
+      if (!known || Date.now() - seenSaved > 10 * 60 * 1000) saveSeen();
+    }
+  }
+  next();
+}
+
+// The addresses Foyer has been reached on, most lately seen first
+export async function seenHosts() {
+  await loadSeen();
+  return [...seen].sort((a, b) => b[1] - a[1]).map(([host]) => host);
+}
+
 let started = false;
 export function startPublicUrl() {
   if (started) return;
   started = true;
   loadPublicUrl();
+  loadSeen();
   setInterval(loadPublicUrl, 30 * 1000).unref();
+  setInterval(saveSeen, 10 * 60 * 1000).unref();
 }
 
 // Who this Foyer is (from its secret key, not the key itself): sent with
