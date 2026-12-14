@@ -43,6 +43,13 @@
       "when": 1795010604391,
       "tag": "0005_guest_index",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797258626075,
+      "tag": "0006_app_settings",
+      "breakpoints": true
     }
   ]
 }

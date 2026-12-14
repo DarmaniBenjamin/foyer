@@ -18,20 +18,17 @@ import { whitelist } from "../db/schema.js";
 import { fromOmada, fromUnifi, seal } from "../context.js";
 import { authorizeGuest } from "../controllers/index.js";
 import { guestSiteBySlug, guestSites } from "../guestCache.js";
+import { foyerId, publicOrigin } from "../publicUrl.js";
 
 export const arriveRouter = Router();
 
-// The full address (https://kyvr3.sg-host.com/p/...), not just /p/...:
+// The full address (https://<Foyer>/p/...), not just /p/...:
 // guests can arrive through the controller server, which fetches this
 // for them (so it can show a page of its own when Foyer is down), and
 // the phone must then go on to Foyer, not stay on the controller server.
 // PUBLIC_URL if set, otherwise the address this request was made to.
 function portalPage(res, slug, extra = {}) {
-  const req = res.req;
-  const fixed = (process.env.PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  const host = req.get("host") ?? "";
-  const base = fixed || (/^[\w.-]+(:\d+)?$/.test(host) ? `${req.protocol}://${host}` : "");
-  return `${base}/p/${encodeURIComponent(slug)}?${new URLSearchParams(extra)}`;
+  return `${publicOrigin(res.req)}/p/${encodeURIComponent(slug)}?${new URLSearchParams(extra)}`;
 }
 
 // A whitelisted device: let on now, for as long as its entry lasts (or
@@ -120,9 +117,13 @@ export function pickUnifiSite(rows, ssid) {
 // Foyer's own check of what guests get (portalCheck.js) asks the way a
 // guest's phone would, with ?foyer-check=1: it's answered with which
 // Foyer site the guest would get (X-Foyer-Site), and nothing else happens
+// (X-Foyer-Id: which Foyer answered; X-Foyer-Page: the address guests'
+// sign-in pages are on)
 function checkAnswer(res, site) {
   res.set("Cache-Control", "no-store");
   res.set("X-Foyer-Site", site ? String(site.id) : "none");
+  res.set("X-Foyer-Id", foyerId());
+  res.set("X-Foyer-Page", publicOrigin(res.req));
   res.status(204).end();
 }
 

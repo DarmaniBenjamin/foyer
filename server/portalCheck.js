@@ -27,6 +27,8 @@
 // (Controller) shows the last check, with Check now and Fix it.
 // PORTAL_CHECKS=off turns the checks every 15 minutes off (Check now
 // still works); PORTAL_CHECK_MS sets how often.
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { eq, sql } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { controllers, sites } from "./db/schema.js";
@@ -38,6 +40,7 @@ import {
   unifiPortalFacts,
 } from "./controllers/index.js";
 import { seal } from "./secrets.js";
+import { setOrigin } from "./publicUrl.js";
 import { announceChange } from "./live.js";
 import { portalAlert } from "./alerts.js";
 
@@ -74,6 +77,8 @@ async function probe(start) {
     return {
       status: res.status,
       site,
+      // Where Foyer puts guests' sign-in pages (publicUrl.js)
+      page: res.headers.get("x-foyer-page"),
       // The controller server's own "sign-in is temporarily unavailable"
       down: /sign-in is temporarily unavailable/i.test(body),
       hops,
@@ -110,7 +115,12 @@ async function probeStep(site, url, where) {
   const got = await probe(url);
   const how = via(got.hops);
   if (got.site === String(site.id))
-    return { reached: true, step: step(true, `${where} passes guests on to Foyer, to this site's sign-in page${how}`) };
+    return {
+      reached: true,
+      page: got.page,
+      at: new URL(got.url).host,
+      step: step(true, `${where} passes guests on to Foyer, to this site's sign-in page${how}`),
+    };
   if (got.site && got.site !== "none") {
     const other = await siteName(got.site);
     return {
@@ -153,6 +163,20 @@ async function probeStep(site, url, where) {
   };
 }
 
+// Foyer's public address (PUBLIC_URL) and its IPv4 address: { host, ip },
+// or null when PUBLIC_URL isn't set or can't be looked up
+async function publicIp() {
+  const origin = setOrigin();
+  if (!origin) return null;
+  const host = new URL(origin).hostname;
+  try {
+    const ip = isIP(host) === 4 ? host : (await lookup(host, { family: 4 })).address;
+    return { host, ip };
+  } catch {
+    return null;
+  }
+}
+
 // ---------- UniFi ----------
 
 async function checkUnifi(site) {
@@ -170,6 +194,7 @@ async function checkUnifi(site) {
   else steps.push(step(true, `Wi-Fi ${quote(wlan.name)} is on, with the guest portal on`));
 
   let reached;
+  let usesAddress = null;
   if (!portal.enabled) {
     reached = "none";
     steps.push(step(false, "UniFi's guest portal is off for this site: guests go straight online, without a sign-in page", true));
@@ -185,24 +210,49 @@ async function checkUnifi(site) {
   if (portal.https)
     steps.push(step(false, 'Secure Portal or HTTPS Redirection is on: phones show the IP as "not secure"', true));
 
+  // Foyer's public address (PUBLIC_URL, your own domain): guests are sent
+  // on there, so the Wi-Fi must let phones reach it before they sign in
+  const extra = await publicIp();
+  if (extra && !facts.allowed.some((a) => a.split("/")[0] === extra.ip))
+    steps.push(
+      step(false, `Pre-authorization access doesn't let guests reach Foyer's address (${extra.host}, ${extra.ip}) before they sign in`, true),
+    );
+
   if (!reached) {
     const ssid = wlan.found ? wlan.name : (u.wlanName ?? "");
     const url = `http://${u.portalIp}/guest/s/${encodeURIComponent(s.siteKey)}/?foyer-check=1&ssid=${encodeURIComponent(ssid)}`;
     const answer = await probeStep(site, url, `The controller server (${u.portalIp})`);
     steps.push(answer.step);
     reached = answer.reached ? "foyer" : answer.controller ? "controller" : "unknown";
+    // On the guest address? The sign-in page is; and is Foyer reached on
+    // it, or on another of its addresses (the controller server's Apache
+    // sends guests to a fixed address)?
+    const set = setOrigin();
+    if (set && answer.reached) {
+      const setHost = new URL(set).host;
+      usesAddress = answer.page === set && !(extra && !facts.allowed.some((a) => a.split("/")[0] === extra.ip));
+      if (answer.at !== setHost)
+        steps.push(
+          step(
+            null,
+            `The controller server sends guests to Foyer at ${answer.at}, which sends them on to ${setHost}. To send them straight to ${setHost}, change it in the controller server's Apache settings (Controllers → Guest address).`,
+          ),
+        );
+    }
   }
   if (facts.otherGuestWlans.length)
     steps.push(step(null, `Also using this UniFi site's guest portal: ${facts.otherGuestWlans.map(quote).join(", ")}`));
-  return { reached, steps, facts };
+  return { reached, steps, facts, usesAddress };
 }
 
 async function fixUnifi(site, facts) {
   const s = site.settings;
   const u = s.unifi;
-  await setUpUnifi(site.controllerId, s.siteKey, { wlanId: u.wlanId, portalIp: u.portalIp, allowHosts: u.allowHosts ?? [u.portalIp] });
+  const extra = await publicIp();
+  const allowHosts = [...new Set([...(u.allowHosts ?? [u.portalIp]), ...(extra ? [extra.ip] : [])])];
+  await setUpUnifi(site.controllerId, s.siteKey, { wlanId: u.wlanId, portalIp: u.portalIp, allowHosts });
   // The Wi-Fi's name now (renamed in UniFi: guests are matched by it)
-  const unifi = { ...u, wlanName: facts.wlan.name ?? u.wlanName };
+  const unifi = { ...u, allowHosts, wlanName: facts.wlan.name ?? u.wlanName };
   await db
     .update(sites)
     .set({ settings: sql`${sites.settings} || ${JSON.stringify({ unifi })}::jsonb` })
@@ -212,13 +262,15 @@ async function fixUnifi(site, facts) {
 // ---------- Omada ----------
 
 // Where Omada should send guests for this site (its address name now)
-const omadaUrlFor = (site) => `${new URL(site.settings.omada.portalUrl).origin}/omada/${site.slug}`;
+// (on Foyer's public address, PUBLIC_URL, when it's set: your own domain)
+const omadaUrlFor = (site) => `${setOrigin() ?? new URL(site.settings.omada.portalUrl).origin}/omada/${site.slug}`;
 
 async function checkOmada(site) {
   const s = site.settings;
   const o = s.omada;
   const wanted = omadaUrlFor(site);
-  const facts = await omadaPortalFacts(site.controllerId, s.omadaSite, { ssidId: o.wlanId, host: o.host });
+  const host = new URL(wanted).hostname;
+  const facts = await omadaPortalFacts(site.controllerId, s.omadaSite, { ssidId: o.wlanId, host });
   const steps = [];
   const ours = facts.portals.filter((p) => p.ours);
   const others = facts.portals.filter((p) => !p.ours);
@@ -231,7 +283,15 @@ async function checkOmada(site) {
   for (const p of others)
     steps.push(step(false, `The Wi-Fi is also in the portal "${p.name}"${p.url ? ` (${p.url})` : ""}: guests can get it instead of Foyer`, true));
   const mine = ours.find((p) => p.enabled && p.url === wanted);
-  if (!ours.length) {
+  // Sending guests to this site's page on another of Foyer's addresses
+  // (the one used before the guest address was set)
+  const elsewhere = !mine && ours.find((p) => p.enabled && p.url?.endsWith(`/omada/${site.slug}`));
+  let probeUrl = wanted;
+  if (elsewhere) {
+    probeUrl = elsewhere.url;
+    if (others.length) reached = "other";
+    steps.push(step(false, `Foyer's portal "${elsewhere.name}" sends guests to ${elsewhere.url}, not the guest address ${wanted}`, true));
+  } else if (!ours.length) {
     reached = others.length ? "other" : "none";
     steps.push(step(false, others.length ? "The Wi-Fi isn't in Foyer's portal" : "The Wi-Fi isn't in any portal: guests go straight online, without a sign-in page", true));
   } else if (!mine) {
@@ -249,14 +309,15 @@ async function checkOmada(site) {
     steps.push(step(true, `Foyer's portal "${mine.name}" is on and sends guests to ${wanted}`));
   }
   if (!facts.preAuth)
-    steps.push(step(false, `Pre-Authentication Access doesn't let guests reach Foyer (${o.host}) before they sign in`, true));
+    steps.push(step(false, `Pre-Authentication Access doesn't let guests reach Foyer (${host}) before they sign in`, true));
 
   if (!reached) {
-    const answer = await probeStep(site, `${wanted}?foyer-check=1`, `Foyer (${new URL(wanted).host})`);
+    const answer = await probeStep(site, `${probeUrl}?foyer-check=1`, `Foyer (${new URL(probeUrl).host})`);
     steps.push(answer.step);
     reached = answer.reached && facts.preAuth ? "foyer" : "unknown";
   }
-  return { reached, steps, facts };
+  const usesAddress = setOrigin() ? Boolean(mine) && facts.preAuth : null;
+  return { reached, steps, facts, usesAddress };
 }
 
 async function fixOmada(site) {
@@ -267,11 +328,11 @@ async function fixOmada(site) {
     ssidId: o.wlanId,
     portalName: `Foyer ${site.name}`.slice(0, 120),
     portalUrl,
-    host: o.host,
+    host: new URL(portalUrl).hostname,
     minutes: s.minutes,
     operatorName: o.operator,
   });
-  const omada = { ...o, portalUrl };
+  const omada = { ...o, portalUrl, host: new URL(portalUrl).hostname };
   const omadaOperator = { name: o.operator, passwordSealed: seal(operatorPassword) };
   await db
     .update(sites)
@@ -348,6 +409,10 @@ export async function checkSite(id, { fix = false, auto = false } = {}) {
   const check = {
     at: Date.now(),
     ok: result.reached === "foyer" && !result.steps.some((st) => st.ok === false),
+    // Guests use Foyer's guest address (Controllers → Guest address):
+    // true / false, or null when none is set (or it couldn't be told)
+    usesAddress: result.usesAddress ?? null,
+    address: setOrigin(),
     reached: result.reached,
     summary: SUMMARY[result.reached],
     steps: result.steps,

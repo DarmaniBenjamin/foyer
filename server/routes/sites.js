@@ -12,6 +12,7 @@ import { SIGN_IN_MODES, SITE_COLORS, makeSite, makeSlug } from "../../src/data.j
 import { Problem, SERVER_KEPT, siteIn, siteOut, text } from "../shapes.js";
 import { seal } from "../secrets.js";
 import { checkSite } from "../portalCheck.js";
+import { publicHost, publicOrigin } from "../publicUrl.js";
 import { readPortal, tryPortal } from "../importPortal.js";
 import { readBrand } from "../brandLook.js";
 import {
@@ -172,8 +173,9 @@ sitesRouter.post("/:id/unifi-setup", requireAccess("controllers"), async (req, r
     throw new Problem(
       "Couldn't work out your Linode's public IP from the controller's address. Type it in (Portal server IP).",
     );
-  // Foyer's own address too, when it's on another server (SiteGround)
-  const foyerIp = await ipv4Of(req.hostname);
+  // Foyer's own address too, when it's on another server (SiteGround):
+  // its public address (PUBLIC_URL, your own domain) if set
+  const foyerIp = await ipv4Of(publicHost(req) ?? req.hostname);
   const allowHosts = [...new Set([portalIp, foyerIp].filter(Boolean))];
 
   let result;
@@ -320,8 +322,9 @@ sitesRouter.post("/:id/omada-setup", requireAccess("controllers"), async (req, r
   if (!siteKey) throw new Problem("Pick the Omada site.");
   if (!wlanId) throw new Problem("Pick the Wi-Fi network.");
 
-  // Guests come to this site's Omada address on Foyer
-  const origin = `${req.protocol}://${req.get("host")}`;
+  // Guests come to this site's Omada address on Foyer: on its public
+  // address (PUBLIC_URL, your own domain) if set
+  const origin = publicOrigin(req);
   const portalUrl = `${origin}/omada/${row.slug}`;
   const operatorName = `foyer-${row.slug}`.slice(0, 60);
 
@@ -331,7 +334,7 @@ sitesRouter.post("/:id/omada-setup", requireAccess("controllers"), async (req, r
       ssidId: wlanId,
       portalName: `Foyer ${row.name}`.slice(0, 120),
       portalUrl,
-      host: req.hostname,
+      host: new URL(origin).hostname,
       minutes: row.settings?.minutes,
       operatorName,
     }),
@@ -349,7 +352,7 @@ sitesRouter.post("/:id/omada-setup", requireAccess("controllers"), async (req, r
     wlanId,
     wlanName: text(body.wlanName, 120),
     portalUrl,
-    host: req.hostname,
+    host: new URL(origin).hostname,
     operator: operatorName,
     setupAt: Date.now(),
   };

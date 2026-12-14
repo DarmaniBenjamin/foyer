@@ -23,6 +23,8 @@ import { maintenanceRouter } from "./routes/maintenance.js";
 import { announceChanges, liveRouter, startLive } from "./live.js";
 import { startWatching } from "./controllers/watch.js";
 import { startPortalChecks } from "./portalCheck.js";
+import { startPublicUrl } from "./publicUrl.js";
+import { settingsRouter } from "./routes/settings.js";
 
 const DIST = path.join(ROOT, "dist");
 
@@ -188,6 +190,8 @@ export function makeApp() {
   app.use("/api", announceChanges);
   app.use("/api/live", liveRouter);
   startLive();
+  // Foyer's address for guests (publicUrl.js), kept up to date
+  startPublicUrl();
   // Every controller checked every 5 minutes (controllers/watch.js), by
   // copy 1 only when several copies run (index.js)
   if ((Number(process.env.FOYER_COPY) || 1) === 1) {
@@ -203,6 +207,7 @@ export function makeApp() {
   app.use("/api/users", usersRouter);
   app.use("/api/controllers", controllersRouter);
   app.use("/api/sites", sitesRouter);
+  app.use("/api/settings", settingsRouter);
   app.use("/api/vouchers", vouchersRouter);
   app.use("/api/whitelist", whitelistRouter);
   app.use("/api/ads", adsRouter);

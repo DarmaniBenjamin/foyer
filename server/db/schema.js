@@ -196,3 +196,11 @@ export const media = pgTable("media", {
   data: bytes("data").notNull(),
   createdAt: createdAt(),
 });
+
+// Settings for Foyer as a whole, one row each (Settings page):
+//   "publicUrl": { url, at } Foyer's address for guests (your own domain)
+export const appSettings = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});

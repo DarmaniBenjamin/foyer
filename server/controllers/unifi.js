@@ -207,6 +207,7 @@ export async function portalState(controller, siteKey) {
 // the check of what guests get (portalCheck.js):
 // { portal: { enabled, auth, address, https },
 //   wlan: { found, name, enabled, isGuest },
+//   allowed: Pre-authorization access ("203.0.113.5/32", ...),
 //   otherGuestWlans: names of the other Wi-Fi networks with the portal on }
 // auth: "custom" = External portal server; "hotspot", "password", "none"
 // … = UniFi's own sign-in page.
@@ -230,6 +231,10 @@ export async function portalFacts(controller, siteKey, wlanId) {
     wlan: w
       ? { found: true, name: w.name, enabled: w.enabled !== false, isGuest: Boolean(w.is_guest) }
       : { found: false },
+    // Pre-authorization access: what phones can reach before signing in
+    allowed: Object.entries(g)
+      .filter(([k, v]) => /^allowed_subnet_\d+$/.test(k) && v)
+      .map(([, v]) => String(v)),
     otherGuestWlans: wlans.json.data
       .filter((x) => x.is_guest && x.enabled !== false && String(x._id) !== String(wlanId))
       .map((x) => x.name),

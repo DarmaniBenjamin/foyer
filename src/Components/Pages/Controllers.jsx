@@ -5,6 +5,8 @@
 // local admin; Omada: a Hotspot Operator) and shows what it found. Foyer
 // also does that by itself every 5 minutes (server/controllers/watch.js),
 // so each one shows Online or Offline without pressing anything.
+//
+// Guest address (GuestAddress.jsx): your own domain for guests' pages.
 import { useState } from "react";
 import {
   Pencil,
@@ -18,6 +20,7 @@ import useData from "../../useData";
 import { CONTROLLER_KINDS } from "../../data";
 import ControllerStatus from "../ControllerStatus";
 import ControllerModal from "../ControllerModal";
+import GuestAddress from "../GuestAddress";
 import Modal from "../Modal";
 import { dangerButton, primaryButton, secondaryButton } from "../formStyles";
 
@@ -155,6 +158,8 @@ export default function Controllers() {
           ))}
         </div>
       )}
+
+      <GuestAddress />
 
       {editing && (
         <ControllerModal
